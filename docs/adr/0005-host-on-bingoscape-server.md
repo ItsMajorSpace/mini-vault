@@ -1,5 +1,7 @@
 # Host the server stack on the bingoscape server, under minivault.bingoscape.org
 
+_Status: superseded by ADR 0013 (Coolify). The domains and the shared server still hold; nginx, SSH and `deploy.sh` do not._
+
 The server stack (ADR 0003) runs on the same Debian/Docker server as Bingoscape and is reached at `auth.`, `sync.` and `api.minivault.bingoscape.org` through that server's nginx. Mini Vault has no domain of its own yet, and this server already has nginx, TLS and a proven deploy pattern (GitHub Actions → GHCR → SSH + `deploy.sh`) that we copy. Every push to `main` that passes CI is deployed automatically; a manual run with an image tag is the rollback.
 
 ## Considered Options
