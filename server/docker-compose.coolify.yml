@@ -1,0 +1,110 @@
+# =============================================================================
+# Mini Vault on Coolify (ADR 0013, docs/deploy.md)
+# =============================================================================
+# The production Coolify "Docker Compose" resource reads this file from git.
+# Coolify builds nothing: it pulls the images CI published to GHCR. Every value
+# below comes from the resource's environment variables in Coolify; this file
+# holds no secrets.
+#
+# - IMAGE_TAG selects both images (mini-vault-server and mini-vault-powersync,
+#   which has the sync config baked in). Deploys set it to an immutable tag
+#   (sha-<short> or a release version), never `main`: Coolify only pulls an
+#   image it does not have yet, so a moving tag would keep the old image.
+# - Postgres is a separate Coolify PostgreSQL 18 resource with
+#   wal_level=logical. DB_HOST is its internal hostname. Turn on "Connect to
+#   Predefined Network" on this resource so the services can reach it.
+# - `migrate` creates the synced tables and the publication, then exits; `api`
+#   and `powersync` only start once it exited successfully. Coolify removes the
+#   old containers before it starts these (compose resources get no rolling
+#   update), so a deploy has a short downtime. The app is offline-first and
+#   syncs again afterwards. A failed migration leaves the stack down until the
+#   previous tag is deployed again.
+# - No ports are published: Coolify's proxy (Traefik) routes the domains set
+#   per service in the Coolify UI (auth -> 9999, powersync -> 8080, api -> 8000).
+# - docker-compose.yaml stays the dev/CI stack; keep the two in step.
+# =============================================================================
+
+services:
+  auth:
+    image: supabase/gotrue:v2.197.0
+    restart: unless-stopped
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: https://auth.minivault.bingoscape.org
+      GOTRUE_SITE_URL: https://auth.minivault.bingoscape.org
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${AUTH_DB_PASSWORD:?}@${DB_HOST:?}:5432/postgres?sslmode=disable
+      GOTRUE_JWT_SECRET: ${JWT_SECRET:?}
+      GOTRUE_JWT_EXP: ${JWT_EXPIRY:-3600}
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      # shortcut: no SMTP yet, so accounts are confirmed without an email and password reset cannot send; #76 adds SMTP.
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:-}
+      # GoTrue refuses to start with an empty port, even with no SMTP host.
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      GOTRUE_SMTP_SENDER_NAME: Mini Vault
+      GOTRUE_MAILER_TEMPLATES_RECOVERY: http://api:8000/email/recovery
+      GOTRUE_MAILER_SUBJECTS_RECOVERY: Your Mini Vault password reset code
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # One-shot: creates the synced tables, the starter-Workflow trigger and the publication, then exits.
+  # Needs GoTrue's auth.users, so it waits for auth.
+  migrate:
+    image: ghcr.io/itsmajorspace/mini-vault-server:${IMAGE_TAG:?}
+    command: ["migrate"]
+    depends_on:
+      auth:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?}@${DB_HOST:?}:5432/postgres?sslmode=disable
+    # Never restarted, and its exit is not an unhealthy resource.
+    restart: "no"
+    exclude_from_hc: true
+
+  api:
+    image: ghcr.io/itsmajorspace/mini-vault-server:${IMAGE_TAG:?}
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?}@${DB_HOST:?}:5432/postgres?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?}
+      PHOTOS_DIR: /photos
+      PORT: 8000
+    volumes:
+      # A host directory, e.g. /data/mini-vault/prod/photos. The default points at a directory nothing uses, so a
+      # missing variable never mounts the real photos somewhere unexpected.
+      - type: bind
+        source: ${HOST_PHOTOS_DIR:-/data/mini-vault/unset/photos}
+        target: /photos
+
+  powersync:
+    image: ghcr.io/itsmajorspace/mini-vault-powersync:${IMAGE_TAG:?}
+    restart: unless-stopped
+    command: ["start", "-r", "unified"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_OPTIONS: --max-old-space-size=800
+      PS_DATA_SOURCE_URI: postgres://powersync_role:${POWERSYNC_DB_PASSWORD:?}@${DB_HOST:?}:5432/postgres
+      PS_STORAGE_SOURCE_URI: postgres://powersync_role:${POWERSYNC_DB_PASSWORD:?}@${DB_HOST:?}:5432/powersync_storage
+      PS_JWT_SECRET: ${JWT_SECRET:?}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8080/probes/liveness').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 15

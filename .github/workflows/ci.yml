@@ -74,18 +74,28 @@ jobs:
         working-directory: server
         run: docker compose logs
 
-  # Publishes the api/migrate image on main and v*.*.* tags; PRs and manual runs only build it.
+  # Publishes the api/migrate image and the PowerSync image (config baked in, ADR 0013) on main and v*.*.* tags,
+  # with the same tags; PRs and manual runs only build them.
   build:
-    name: build
+    name: build (${{ matrix.name }})
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       packages: write
+    strategy:
+      matrix:
+        include:
+          - name: server
+            context: .
+            file: server/Dockerfile
+          - name: powersync
+            context: server/powersync
+            file: server/powersync/Dockerfile
     env:
       # GHCR needs lowercase; github.repository keeps the owner's capitals.
-      IMAGE: ghcr.io/itsmajorspace/mini-vault-server
+      IMAGE: ghcr.io/itsmajorspace/mini-vault-${{ matrix.name }}
       PUBLISH: ${{ github.event_name == 'push' }}
     steps:
       - name: Checkout repository
@@ -122,8 +132,8 @@ jobs:
       - name: Build and push image
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: server/Dockerfile
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           push: ${{ env.PUBLISH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

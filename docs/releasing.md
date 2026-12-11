@@ -1,6 +1,6 @@
 # Releasing
 
-A release is an app release; the server deploys every green commit on `main` regardless ([ADR 0006](adr/0006-release-and-versioning.md)).
+A release is an app release ([ADR 0006](adr/0006-release-and-versioning.md)). Publishing a release (not a pre-release) also deploys the server images of that tag to production ([ADR 0013](adr/0013-host-on-coolify.md), [deploy.md](deploy.md)). Cut it with your own `gh`, as below: a Release that CI creates for a bare tag is made with the workflow token and does not trigger the deploy.
 
 ## How to cut a release
 
